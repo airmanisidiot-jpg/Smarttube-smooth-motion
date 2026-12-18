@@ -1,0 +1,66 @@
+name: Build SmartTube (smooth motion)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get this repo (contains the patch)
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          path: tools
+
+      - name: Get SmartTube 32.99 source
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: yuliskov/SmartTube
+          ref: c056940aa7074b767f610992f6b4c1b0c6f49c24
+          submodules: recursive
+          path: src
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Apply smooth motion patch
+        working-directory: src
+        run: |
+          git apply --whitespace=nowarn ../tools/smooth-motion.patch \
+            || git apply --ignore-whitespace --whitespace=nowarn ../tools/smooth-motion.patch \
+            || patch -p1 -l < ../tools/smooth-motion.patch
+          test -f smarttubetv/src/main/java/com/liskovsoft/smartyoutubetv2/tv/ui/playback/mod/surface/SmoothVideoWrapper.java
+
+      - name: Create a signing key
+        working-directory: src
+        run: |
+          keytool -genkeypair -keystore "$GITHUB_WORKSPACE/key.jks" -alias smooth -keyalg RSA -keysize 2048 -validity 10000 -storepass smoothpass -keypass smoothpass -dname "CN=SmoothMotion"
+          {
+            echo "storePassword=smoothpass"
+            echo "keyAlias=smooth"
+            echo "keyPassword=smoothpass"
+            echo "storeFile=$GITHUB_WORKSPACE/key.jks"
+          } > keystore.properties
+
+      - name: Build
+        working-directory: src
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleStbetaRelease
+
+      - name: Upload ARMv7 APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: SmartTube_smooth_armeabi-v7a
+          path: src/smarttubetv/build/outputs/apk/stbeta/release/*_armeabi-v7a.apk
+          if-no-files-found: error
+
+      - name: Upload ARM64 APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: SmartTube_smooth_arm64
+          path: src/smarttubetv/build/outputs/apk/stbeta/release/*_arm64-v8a.apk
+          if-no-files-found: warn

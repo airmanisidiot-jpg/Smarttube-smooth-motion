@@ -1,0 +1,635 @@
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/prefs/PlayerTweaksData.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/prefs/PlayerTweaksData.java
+@@ -61,6 +61,7 @@
+     private boolean mIsProfileLevelCheckSkipped;
+     private boolean mIsSWDecoderForced;
+     private boolean mIsTextureViewEnabled;
++    private boolean mIsSmoothMotionEnabled;
+     private boolean mIsSetOutputSurfaceWorkaroundEnabled;
+     private boolean mIsAudioSyncFixEnabled;
+     private boolean mIsKeepFinishedActivityEnabled;
+@@ -191,6 +192,15 @@
+         persistData();
+     }
+ 
++    public boolean isSmoothMotionEnabled() {
++        return mIsSmoothMotionEnabled;
++    }
++
++    public void setSmoothMotionEnabled(boolean enable) {
++        mIsSmoothMotionEnabled = enable;
++        persistData();
++    }
++
+     public boolean isSetOutputSurfaceWorkaroundEnabled() {
+         return mIsSetOutputSurfaceWorkaroundEnabled;
+     }
+@@ -790,6 +800,7 @@
+         //mIsSabrLiveEnabled = Helpers.parseBoolean(split, 61, false);
+         mIsLiveEdgeEnabled = Helpers.parseBoolean(split, 62, false);
+         mIsQuickSkipChaptersEnabled = Helpers.parseBoolean(split, 63, false);
++        mIsSmoothMotionEnabled = Helpers.parseBoolean(split, 64, false);
+ 
+         updateDefaultValues();
+     }
+@@ -818,7 +829,7 @@
+                 mIsOculusQuestFixEnabled, null, mIsExtraLongSpeedListEnabled, mIsQuickSkipVideosEnabled, mIsNetworkErrorFixingDisabled, mIsCommentsPlacedLeft,
+                 null, mIsAudioFocusEnabled, mIsDontResizeVideoToFitDialogEnabled, mIsSuggestionsHorizontallyScrolled,
+                 mIsQuickSkipShortsAltEnabled, mIsQuickSkipVideosAltEnabled, mIsAudioTimeStretchingEnabled, mIsQueueRespectsPlaybackMode, null,
+-                mIsLiveEdgeEnabled, mIsQuickSkipChaptersEnabled
++                mIsLiveEdgeEnabled, mIsQuickSkipChaptersEnabled, mIsSmoothMotionEnabled
+                 ));
+     }
+ 
+--- a/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/settings/PlayerSettingsPresenter.java
++++ b/common/src/main/java/com/liskovsoft/smartyoutubetv2/common/app/presenters/settings/PlayerSettingsPresenter.java
+@@ -555,6 +555,17 @@
+                 },
+                 mPlayerTweaksData.isTextureViewEnabled()));
+ 
++        options.add(UiOptionItem.from(getContext().getString(R.string.smooth_motion),
++                getContext().getString(R.string.smooth_motion_desc),
++                option -> {
++                    mPlayerTweaksData.setSmoothMotionEnabled(option.isSelected());
++                    if (option.isSelected()) {
++                        // Tunneled playback works only with SurfaceView
++                        mPlayerTweaksData.setTunneledPlaybackEnabled(false);
++                    }
++                },
++                mPlayerTweaksData.isSmoothMotionEnabled()));
++
+         options.add(UiOptionItem.from(getContext().getString(R.string.unlock_high_bitrate_formats) + " " + TrackSelectorUtil.HIGH_BITRATE_MARK,
+                 option -> mPlayerTweaksData.setHighBitrateFormatsEnabled(option.isSelected()),
+                 mPlayerTweaksData.isHighBitrateFormatsEnabled()));
+@@ -614,6 +625,7 @@
+                     if (option.isSelected()) {
+                         // Tunneled playback works only with SurfaceView
+                         mPlayerTweaksData.setTextureViewEnabled(false);
++                        mPlayerTweaksData.setSmoothMotionEnabled(false);
+                     }
+                 },
+                 mPlayerTweaksData.isTunneledPlaybackEnabled()));
+--- a/common/src/main/res/values/strings.xml
++++ b/common/src/main/res/values/strings.xml
+@@ -398,6 +398,8 @@
+     <string name="audio_sync_fix">Audio sync fix</string>
+     <string name="ambilight_ratio_fix_desc">Fixes absent bias lighting. Fixes incorrect aspect ratio or video scale. Fixes blank screenshots. Affects performance!</string>
+     <string name="ambilight_ratio_fix">Ambilight/Aspect ratio/Video scale/Screenshots fix</string>
++    <string name="smooth_motion">Smooth motion (frame blending)</string>
++    <string name="smooth_motion_desc">Cross-fades neighbouring frames to soften judder on 24/30 fps video. Not true interpolation: gives a softer, smoother look and a faint ghosting on fast motion. SDR only. Ignored when tunneled playback or the Ambilight/Aspect ratio fix is on. Affects performance on weak devices!</string>
+     <string name="force_legacy_codecs_desc">Significantly improves performance on low-end devices. Maximum resolution is 360p.</string>
+     <string name="force_legacy_codecs">Force legacy codecs (360p)</string>
+     <string name="live_stream_fix_desc">Warn, this tweak disables the rewinding of streams. Significantly improves live stream performance on low-end devices. Maximum resolution is 1080p.</string>
+--- a/smarttubetv/src/main/java/com/liskovsoft/smartyoutubetv2/tv/ui/playback/mod/surface/SurfacePlaybackFragment.java
++++ b/smarttubetv/src/main/java/com/liskovsoft/smartyoutubetv2/tv/ui/playback/mod/surface/SurfacePlaybackFragment.java
+@@ -39,9 +39,15 @@
+         if (root == null) {
+             throw new IllegalStateException("Can't create root of SurfacePlaybackFragment");
+         }
+-        mVideoSurfaceWrapper = (PlayerTweaksData.instance(getContext()).isTextureViewEnabled() ||
+-                PlayerData.instance(getContext()).getRotationAngle() != 0) ?
+-                new TextureViewWrapper(getContext(), root) : new SurfaceViewWrapper(getContext(), root);
++        PlayerTweaksData tweaksData = PlayerTweaksData.instance(getContext());
++        if (tweaksData.isTextureViewEnabled() || PlayerData.instance(getContext()).getRotationAngle() != 0) {
++            mVideoSurfaceWrapper = new TextureViewWrapper(getContext(), root);
++        } else if (tweaksData.isSmoothMotionEnabled() && !tweaksData.isTunneledPlaybackEnabled() &&
++                SmoothVideoWrapper.isSupported(getContext())) {
++            mVideoSurfaceWrapper = new SmoothVideoWrapper(getContext(), root);
++        } else {
++            mVideoSurfaceWrapper = new SurfaceViewWrapper(getContext(), root);
++        }
+         mVideoSurfaceRoot = root.findViewById(com.liskovsoft.smartyoutubetv2.tv.R.id.surface_root);
+         mVideoSurfaceRoot.addView(mVideoSurfaceWrapper.getSurfaceView(), 0);
+         mVideoSurfaceRoot.setAspectRatioListener((targetAspectRatio, naturalAspectRatio, aspectRatioMismatch) -> scaleIfNeeded());
+--- /dev/null
++++ b/smarttubetv/src/main/java/com/liskovsoft/smartyoutubetv2/tv/ui/playback/mod/surface/SmoothVideoWrapper.java
+@@ -0,0 +1,529 @@
++package com.liskovsoft.smartyoutubetv2.tv.ui.playback.mod.surface;
++
++import android.app.ActivityManager;
++import android.content.Context;
++import android.graphics.PixelFormat;
++import android.graphics.SurfaceTexture;
++import android.opengl.GLES11Ext;
++import android.opengl.GLES20;
++import android.opengl.GLSurfaceView;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Log;
++import android.view.Display;
++import android.view.Gravity;
++import android.view.Surface;
++import android.view.SurfaceHolder;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.WindowManager;
++import android.widget.FrameLayout;
++
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.FloatBuffer;
++import java.util.concurrent.atomic.AtomicBoolean;
++
++import javax.microedition.khronos.egl.EGLConfig;
++import javax.microedition.khronos.opengles.GL10;
++
++/**
++ * "Smooth motion" video surface.<br/>
++ * <br/>
++ * This is NOT motion interpolation. No new frames are synthesized and no motion vectors are estimated.
++ * Decoded frames go through one cheap GL pass: every display refresh draws a cross-fade between the
++ * previous and the current video frame. When the video rate is lower than the display refresh rate
++ * (24/25/30 fps on a 60 Hz panel) the in-between refreshes show a blend instead of a repeated frame,
++ * which softens judder and gives a smoother, slightly "motion blurred" look.<br/>
++ * <br/>
++ * Cost per second (1080p): ~24-30 OES->FBO copies + ~60 two-texture blends. When the video rate is close
++ * to the display rate (e.g. 60 fps on 60 Hz, or AFR matched the refresh rate) blending is bypassed.<br/>
++ * <br/>
++ * Limitations: SDR only (no HDR tone mapping), no tunneled playback, ~1 refresh of extra latency,
++ * fast motion can show a faint ghost.
++ */
++public class SmoothVideoWrapper implements SurfaceWrapper {
++    private static final String TAG = SmoothVideoWrapper.class.getSimpleName();
++    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
++    private final GLSurfaceView mView;
++    private final BlendRenderer mRenderer;
++    private SurfaceHolder.Callback mMediaPlaybackCallback;
++    private Surface mDecoderSurface; // main thread only
++    private int mState = SURFACE_NOT_CREATED;
++
++    /** GLES 2.0 is the only hard requirement. */
++    public static boolean isSupported(Context context) {
++        try {
++            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
++            return am != null && am.getDeviceConfigurationInfo().reqGlEsVersion >= 0x20000;
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    public SmoothVideoWrapper(Context context, ViewGroup root) {
++        mView = new GLSurfaceView(context);
++        mView.setLayoutParams(new FrameLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
++        mView.setEGLContextClientVersion(2);
++        mView.setEGLConfigChooser(8, 8, 8, 0, 0, 0); // avoid RGB565 banding
++        mView.getHolder().setFormat(PixelFormat.RGBX_8888);
++
++        mRenderer = new BlendRenderer(context, this::onDecoderSurfaceReady);
++        mView.setRenderer(mRenderer);
++        mView.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
++
++        // GLSurfaceView registers its own callback first, so by the time ours runs the GL thread has let go.
++        mView.getHolder().addCallback(new SurfaceHolder.Callback() {
++            @Override
++            public void surfaceCreated(SurfaceHolder holder) {
++                // The decoder surface is announced from the GL thread (see onDecoderSurfaceReady)
++            }
++
++            @Override
++            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
++            }
++
++            @Override
++            public void surfaceDestroyed(SurfaceHolder holder) {
++                onGlSurfaceDestroyed();
++            }
++        });
++    }
++
++    /** Called on the GL thread once the SurfaceTexture-backed Surface for the decoder exists. */
++    private void onDecoderSurfaceReady(Surface surface) {
++        mMainHandler.post(() -> {
++            if (mRenderer.getSurface() != surface) {
++                return; // stale: GL context was already recreated or destroyed
++            }
++            mDecoderSurface = surface;
++            mState = SURFACE_CREATED;
++            if (mMediaPlaybackCallback != null) {
++                mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(surface));
++            }
++        });
++    }
++
++    private void onGlSurfaceDestroyed() {
++        Surface surface = mDecoderSurface;
++        mDecoderSurface = null;
++        mState = SURFACE_NOT_CREATED;
++
++        if (surface != null && mMediaPlaybackCallback != null) {
++            // Player must stop writing into it before we release it
++            mMediaPlaybackCallback.surfaceDestroyed(new TextureViewSurfaceHolder(surface));
++        }
++
++        mRenderer.releaseSurface();
++    }
++
++    @Override
++    public void setSurfaceHolderCallback(SurfaceHolder.Callback callback) {
++        mMediaPlaybackCallback = callback;
++
++        if (callback != null && mState == SURFACE_CREATED && mDecoderSurface != null) {
++            callback.surfaceCreated(new TextureViewSurfaceHolder(mDecoderSurface));
++        }
++    }
++
++    @Override
++    public View getSurfaceView() {
++        return mView;
++    }
++
++    // ------------------------------------------------------------------------------------------------
++
++    private interface SurfaceReadyListener {
++        void onSurfaceReady(Surface surface);
++    }
++
++    private static final class BlendRenderer implements GLSurfaceView.Renderer {
++        // Tunables
++        private static final float FADE_WINDOW = 0.65f;     // fraction of the frame interval the fade takes
++        private static final float FADE_START = 0.25f;      // how much of the new frame shows right away (less lag)
++        private static final float BYPASS_RATIO = 1.3f;     // bypass if frame interval < vsync * ratio
++        private static final long HARD_CUT_NS = 150_000_000L; // gap after pause/seek: don't blend across it
++        private static final int MAX_FBO_EDGE = 1920;       // cap offscreen size, keeps RAM/GPU use low
++        private static final int REFRESH_POLL_FRAMES = 120;
++
++        private static final String VERTEX =
++                "attribute vec4 aPos;\n" +
++                "attribute vec2 aTex;\n" +
++                "uniform mat4 uTexMatrix;\n" +
++                "varying vec2 vTex;\n" +
++                "void main() {\n" +
++                "  gl_Position = aPos;\n" +
++                "  vTex = (uTexMatrix * vec4(aTex, 0.0, 1.0)).xy;\n" +
++                "}\n";
++
++        private static final String FRAGMENT_COPY =
++                "#extension GL_OES_EGL_image_external : require\n" +
++                "precision mediump float;\n" +
++                "varying vec2 vTex;\n" +
++                "uniform samplerExternalOES sVideo;\n" +
++                "void main() {\n" +
++                "  gl_FragColor = texture2D(sVideo, vTex);\n" +
++                "}\n";
++
++        private static final String FRAGMENT_BLEND =
++                "precision mediump float;\n" +
++                "varying vec2 vTex;\n" +
++                "uniform sampler2D sPrev;\n" +
++                "uniform sampler2D sCur;\n" +
++                "uniform float uMix;\n" +
++                "void main() {\n" +
++                "  gl_FragColor = mix(texture2D(sPrev, vTex), texture2D(sCur, vTex), uMix);\n" +
++                "}\n";
++
++        private static final float[] POS = {-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f};
++        private static final float[] TEX = {0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f};
++        private static final float[] IDENTITY = {1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f};
++
++        private final Context mContext;
++        private final SurfaceReadyListener mListener;
++        private final Object mLock = new Object();
++        private final AtomicBoolean mFrameAvailable = new AtomicBoolean(false);
++        private final FloatBuffer mPosBuf = floatBuffer(POS);
++        private final FloatBuffer mTexBuf = floatBuffer(TEX);
++        private final float[] mTexMatrix = new float[16];
++
++        // guarded by mLock
++        private SurfaceTexture mSurfaceTexture;
++        private volatile Surface mSurface;
++
++        // GL thread only
++        private int mCopyProgram, mBlendProgram, mOesTex;
++        private final int[] mFbo = new int[2];
++        private final int[] mFboTex = new int[2];
++        private int mFboW, mFboH, mViewW, mViewH;
++        private boolean mFboReady;
++        private int mCur, mPrev = 1, mFramesHave;
++        private long mLastFrameNs, mIntervalNs;
++        private boolean mHardCut = true;
++        private long mVsyncNs = 16_666_667L;
++        private int mDrawCount;
++        private Display mDisplay;
++
++        BlendRenderer(Context context, SurfaceReadyListener listener) {
++            mContext = context.getApplicationContext();
++            mListener = listener;
++            android.opengl.Matrix.setIdentityM(mTexMatrix, 0);
++        }
++
++        Surface getSurface() {
++            return mSurface;
++        }
++
++        void releaseSurface() {
++            synchronized (mLock) {
++                Surface surface = mSurface;
++                mSurface = null;
++                if (surface != null) {
++                    surface.release();
++                }
++                if (mSurfaceTexture != null) {
++                    mSurfaceTexture.setOnFrameAvailableListener(null);
++                    mSurfaceTexture.release();
++                    mSurfaceTexture = null;
++                }
++            }
++        }
++
++        @Override
++        public void onSurfaceCreated(GL10 unused, EGLConfig config) {
++            // New EGL context: everything GL is gone, rebuild it
++            mCopyProgram = buildProgram(VERTEX, FRAGMENT_COPY);
++            mBlendProgram = buildProgram(VERTEX, FRAGMENT_BLEND);
++            mFboReady = false;
++            mFboW = mFboH = 0;
++            mFbo[0] = mFbo[1] = 0;       // ids belonged to the lost context, don't delete them
++            mFboTex[0] = mFboTex[1] = 0;
++            resetTiming();
++
++            int[] tex = new int[1];
++            GLES20.glGenTextures(1, tex, 0);
++            mOesTex = tex[0];
++            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mOesTex);
++            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
++            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
++            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
++            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
++
++            Surface surface;
++            Surface oldSurface;
++            SurfaceTexture oldTexture;
++            synchronized (mLock) {
++                oldSurface = mSurface;
++                oldTexture = mSurfaceTexture;
++                mFrameAvailable.set(false);
++                mSurfaceTexture = new SurfaceTexture(mOesTex);
++                mSurfaceTexture.setOnFrameAvailableListener(st -> mFrameAvailable.set(true));
++                mSurface = new Surface(mSurfaceTexture);
++                surface = mSurface;
++            }
++            mListener.onSurfaceReady(surface);
++
++            // Context was recreated without a surfaceDestroyed: don't leak the previous pair
++            if (oldSurface != null) {
++                oldSurface.release();
++            }
++            if (oldTexture != null) {
++                oldTexture.setOnFrameAvailableListener(null);
++                oldTexture.release();
++            }
++        }
++
++        @Override
++        public void onSurfaceChanged(GL10 unused, int width, int height) {
++            mViewW = width;
++            mViewH = height;
++            GLES20.glViewport(0, 0, width, height);
++            allocateFbos(width, height);
++        }
++
++        @Override
++        public void onDrawFrame(GL10 unused) {
++            final long now = System.nanoTime();
++            boolean haveFrame;
++
++            synchronized (mLock) {
++                if (mSurfaceTexture == null) {
++                    GLES20.glClearColor(0f, 0f, 0f, 1f);
++                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
++                    return;
++                }
++                if (mFrameAvailable.getAndSet(false)) {
++                    try {
++                        mSurfaceTexture.updateTexImage();
++                        mSurfaceTexture.getTransformMatrix(mTexMatrix);
++                        onNewFrame(now);
++                    } catch (RuntimeException e) {
++                        Log.e(TAG, "updateTexImage failed: " + e);
++                    }
++                }
++                haveFrame = mFramesHave > 0;
++            }
++
++            pollRefreshRate();
++
++            if (!haveFrame) {
++                GLES20.glClearColor(0f, 0f, 0f, 1f);
++                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
++            } else if (mFboReady) {
++                drawBlended(now);
++            } else {
++                drawDirect(); // FBO unavailable: plain pass-through, still correct picture
++            }
++        }
++
++        // ---- frame bookkeeping -------------------------------------------------------------------
++
++        private void onNewFrame(long now) {
++            long gap = mLastFrameNs == 0 ? 0 : now - mLastFrameNs;
++            mLastFrameNs = now;
++
++            if (gap == 0 || gap > HARD_CUT_NS) {
++                mHardCut = true; // first frame, seek or resume: show it as is
++            } else {
++                mHardCut = false;
++                if (gap > 4_000_000L) {
++                    mIntervalNs = mIntervalNs == 0 ? gap : (mIntervalNs * 7 + gap) / 8;
++                }
++            }
++
++            if (mFboReady) {
++                mPrev = mCur;       // ping-pong: old "cur" becomes "prev"
++                mCur = 1 - mCur;
++                copyVideoToFbo(mCur);
++            }
++            if (mFramesHave < 2) {
++                mFramesHave++;
++            }
++        }
++
++        private void copyVideoToFbo(int index) {
++            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mFbo[index]);
++            GLES20.glViewport(0, 0, mFboW, mFboH);
++            GLES20.glUseProgram(mCopyProgram);
++            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
++            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mOesTex);
++            GLES20.glUniform1i(GLES20.glGetUniformLocation(mCopyProgram, "sVideo"), 0);
++            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(mCopyProgram, "uTexMatrix"), 1, false, mTexMatrix, 0);
++            drawQuad(mCopyProgram);
++            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
++            GLES20.glViewport(0, 0, mViewW, mViewH);
++        }
++
++        // ---- drawing -----------------------------------------------------------------------------
++
++        private void drawBlended(long now) {
++            float mix = 1f;
++            boolean blend = !mHardCut && mFramesHave >= 2 && mIntervalNs > 0
++                    && mIntervalNs > (long) (mVsyncNs * BYPASS_RATIO);
++            if (blend) {
++                float x = (now - mLastFrameNs) / (float) (mIntervalNs * FADE_WINDOW);
++                mix = FADE_START + (1f - FADE_START) * x;
++                mix = Math.max(0f, Math.min(1f, mix));
++            }
++
++            GLES20.glUseProgram(mBlendProgram);
++            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
++            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mFboTex[mPrev]);
++            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
++            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mFboTex[mCur]);
++            GLES20.glUniform1i(GLES20.glGetUniformLocation(mBlendProgram, "sPrev"), 0);
++            GLES20.glUniform1i(GLES20.glGetUniformLocation(mBlendProgram, "sCur"), 1);
++            GLES20.glUniform1f(GLES20.glGetUniformLocation(mBlendProgram, "uMix"), mix);
++            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(mBlendProgram, "uTexMatrix"), 1, false, IDENTITY, 0);
++            drawQuad(mBlendProgram);
++            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
++        }
++
++        private void drawDirect() {
++            GLES20.glUseProgram(mCopyProgram);
++            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
++            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mOesTex);
++            GLES20.glUniform1i(GLES20.glGetUniformLocation(mCopyProgram, "sVideo"), 0);
++            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(mCopyProgram, "uTexMatrix"), 1, false, mTexMatrix, 0);
++            drawQuad(mCopyProgram);
++        }
++
++        private void drawQuad(int program) {
++            int aPos = GLES20.glGetAttribLocation(program, "aPos");
++            int aTex = GLES20.glGetAttribLocation(program, "aTex");
++            GLES20.glEnableVertexAttribArray(aPos);
++            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 8, mPosBuf);
++            GLES20.glEnableVertexAttribArray(aTex);
++            GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 8, mTexBuf);
++            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
++            GLES20.glDisableVertexAttribArray(aPos);
++            GLES20.glDisableVertexAttribArray(aTex);
++        }
++
++        // ---- setup helpers -----------------------------------------------------------------------
++
++        private void allocateFbos(int viewW, int viewH) {
++            releaseFbos();
++
++            float scale = Math.min(1f, MAX_FBO_EDGE / (float) Math.max(viewW, viewH));
++            mFboW = Math.max(2, Math.round(viewW * scale));
++            mFboH = Math.max(2, Math.round(viewH * scale));
++
++            GLES20.glGenTextures(2, mFboTex, 0);
++            GLES20.glGenFramebuffers(2, mFbo, 0);
++            boolean ok = true;
++            for (int i = 0; i < 2; i++) {
++                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mFboTex[i]);
++                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, mFboW, mFboH, 0,
++                        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
++                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
++                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
++                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
++                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
++
++                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mFbo[i]);
++                GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
++                        GLES20.GL_TEXTURE_2D, mFboTex[i], 0);
++                if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) {
++                    ok = false;
++                }
++            }
++            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
++
++            mFboReady = ok && mBlendProgram != 0;
++            if (!mFboReady) {
++                Log.w(TAG, "Offscreen buffers unavailable, falling back to pass-through");
++            }
++            // Old FBO contents are gone: restart the blend history, but keep the last picture on screen
++            boolean hadFrame = mFramesHave > 0;
++            mFramesHave = 0;
++            mHardCut = true;
++            mCur = 0;
++            mPrev = 1;
++            if (hadFrame && mFboReady) {
++                synchronized (mLock) {
++                    if (mSurfaceTexture != null) {
++                        copyVideoToFbo(mCur);
++                        mFramesHave = 1;
++                    }
++                }
++            }
++        }
++
++        private void releaseFbos() {
++            if (mFbo[0] != 0) {
++                GLES20.glDeleteFramebuffers(2, mFbo, 0);
++                GLES20.glDeleteTextures(2, mFboTex, 0);
++                mFbo[0] = mFbo[1] = 0;
++                mFboTex[0] = mFboTex[1] = 0;
++            }
++        }
++
++        private void resetTiming() {
++            mLastFrameNs = 0;
++            mIntervalNs = 0;
++            mFramesHave = 0;
++            mHardCut = true;
++            mCur = 0;
++            mPrev = 1;
++        }
++
++        private void pollRefreshRate() {
++            if (mDrawCount++ % REFRESH_POLL_FRAMES != 0) {
++                return;
++            }
++            try {
++                if (mDisplay == null) {
++                    WindowManager wm = (WindowManager) mContext.getSystemService(Context.WINDOW_SERVICE);
++                    mDisplay = wm != null ? wm.getDefaultDisplay() : null;
++                }
++                if (mDisplay != null && mDisplay.getRefreshRate() > 1f) {
++                    mVsyncNs = (long) (1_000_000_000d / mDisplay.getRefreshRate());
++                }
++            } catch (Exception e) {
++                // keep the previous value
++            }
++        }
++
++        private static FloatBuffer floatBuffer(float[] data) {
++            FloatBuffer fb = ByteBuffer.allocateDirect(data.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
++            fb.put(data).position(0);
++            return fb;
++        }
++
++        private static int buildProgram(String vertexSrc, String fragmentSrc) {
++            int vs = compile(GLES20.GL_VERTEX_SHADER, vertexSrc);
++            int fs = compile(GLES20.GL_FRAGMENT_SHADER, fragmentSrc);
++            if (vs == 0 || fs == 0) {
++                return 0;
++            }
++            int program = GLES20.glCreateProgram();
++            GLES20.glAttachShader(program, vs);
++            GLES20.glAttachShader(program, fs);
++            GLES20.glLinkProgram(program);
++            int[] status = new int[1];
++            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0);
++            if (status[0] == 0) {
++                Log.e(TAG, "Link failed: " + GLES20.glGetProgramInfoLog(program));
++                GLES20.glDeleteProgram(program);
++                return 0;
++            }
++            return program;
++        }
++
++        private static int compile(int type, String src) {
++            int shader = GLES20.glCreateShader(type);
++            GLES20.glShaderSource(shader, src);
++            GLES20.glCompileShader(shader);
++            int[] status = new int[1];
++            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0);
++            if (status[0] == 0) {
++                Log.e(TAG, "Compile failed: " + GLES20.glGetShaderInfoLog(shader));
++                GLES20.glDeleteShader(shader);
++                return 0;
++            }
++            return shader;
++        }
++    }
++}
